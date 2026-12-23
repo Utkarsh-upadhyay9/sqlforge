@@ -1,0 +1,153 @@
+# SQLforge
+
+Ask a SQL database a question in plain English. SQLforge retrieves the relevant tables, has Claude write three
+queries, or five when those disagree, runs each one in a read-only sandbox, repairs the ones that fail and returns the
+answer most of them agree on.
+A small router trained on CPU sends easy questions to one cheap call instead.
+
+## Results
+
+**Not measured yet.** The harness has not been run against the API, so there are no accuracy, latency or cost numbers
+to report. `python -m eval.report spider-dev` writes the table to `results/spider-dev.md`; copy it here.
+
+One stage needs no API calls and has been measured: how often schema retrieval keeps everything the reference SQL reads.
+
+| Dataset | Questions | All tables kept | All columns kept | Schema size |
+| --- | --- | --- | --- | --- |
+| Spider dev | 1,034 | 99.8% | 98.7% | 87% of full |
+| BIRD dev | 609 | 96.6% | 86.7% | 62% of full |
+
+Reproduce with `uv run python -m eval.recall spider-dev bird-dev`. BIRD leaves out its "simple" questions.
+
+## How it works
+
+```mermaid
+flowchart LR
+  Q[Question] --> R{Router}
+  R -- easy --> C[One call, small model] --> A[Answer]
+  R -- hard --> S[Schema retrieval] --> G[3 candidates, strong model] --> X[Sandbox] --> F[Repair failures once] --> V{All 3 agree?}
+  V -- yes --> A
+  V -- no --> M[2 more, run and repaired the same way] --> W[Vote of 5] --> A
+```
+
+Retrieval cuts the schema to the tables and columns a question needs, because irrelevant ones cost tokens and invite wrong
+joins. Running every candidate turns SQL errors into feedback for one repair attempt, and catches mistakes no prompt can.
+Voting on results rather than text lets differently written queries support each other.
+
+Three matching results are already a majority of five, so the last two could not change the winner and are not requested.
+That saves up to 40% of the drafting cost on those questions. Questions where the first three disagree wait for a second
+round of calls.
+
+| Folder | Contents |
+| --- | --- |
+| `pipeline/` | `schema` (retrieval), `llm` (Claude calls, cache, spend cap), `sandbox`, `core` (candidates, repair, vote) |
+| `router/` | features and inference in `model`, training and threshold choice in `train` |
+| `eval/` | dataset loaders, harness, report, error analysis, custom-set review |
+| `app/` | FastAPI service and frontend |
+| `data/` | two sample databases and the custom question draft |
+| `results/` | run logs, tables and error labels |
+
+Models: `claude-haiku-5-5` for the cheap call and `claude-opus-5-6` for the pipeline, set in `pipeline/llm.py`.
+
+## Run it
+
+Needs [uv](https://docs.astral.sh/uv/).
+
+```bash
+make setup
+make test        # no credentials needed
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+make demo        # http://localhost:8000
+```
+
+## Reproduce the numbers
+
+Set a spend limit in the Claude Console first. `--cap` is a second limit, in USD per calendar month, that the harness
+enforces itself. Every reply is cached in `cache/`, so repeating a command costs nothing. Add `--estimate` to any
+`eval.run` command to see its price without running it. `--batch` halves the price but reports no latency, and
+`full` can need up to four batches in a row.
+
+```bash
+make data
+
+# 1. Try everything on 300 questions.
+uv run python -m eval.run spider-dev --systems single-small single-strong strong+retrieval full --limit 300 --batch --cap 25
+
+# 2. Train the router on Spider train only.
+uv run python -m eval.run spider-train --systems single-small full --limit 1000 --batch --cap 100
+uv run python -m router.train
+
+# 3. Freeze the prompts, then do the final runs.
+uv run python -m eval.run spider-dev --runs 3 --batch --cap 300
+uv run python -m eval.run bird-dev --limit 300 --batch --cap 330
+uv run python -m eval.run custom --cap 380    # live, so this one reports latency
+uv run python -m eval.run spider-dev --limit 300 --batch --cap 420 --systems \
+  full-1-candidate full-3-candidates full-8-candidates full-no-repair full-no-retrieval
+
+# 4. Draft error labels, correct at least 30 by hand in the CSV, then report.
+uv run python -m eval.analyze labels spider-dev --cap 430
+uv run python -m eval.analyze judge spider-dev --cap 430
+uv run python -m eval.report spider-dev
+```
+
+Estimates before any run, assuming 700 output tokens per call and all five candidates for every question, so an upper
+figure before repairs: step 1 $15, router logs $46, final Spider
+runs $157 (including step 1), BIRD $18, custom set $24, ablations up to $30. About $275 in all, plus repairs. Using
+`--limit 300` for the final Spider runs and `--limit 400` for the router logs brings that to roughly $135, with wider
+confidence intervals.
+
+### The custom set
+
+`data/custom_draft.jsonl` holds 300 questions with reference SQL, drafted by Claude, on a tool shop database with
+inconsistent spellings, prices stored as text, mixed date formats, same-named columns and bridge tables. The harness
+refuses to use them until a person has checked them:
+
+```bash
+uv run python -m eval.review
+```
+
+Check them **before** looking at any system's output on this set.
+
+## Evaluation method
+
+- **Execution accuracy.** A prediction is right if it returns the same rows as the reference: same columns in the same order,
+  same row order only when the reference sorts. Rounded values count as wrong.
+- **Uncertainty.** 95% bootstrap intervals over questions. Repeats of a question are averaged first.
+- **The router** sees only Spider train logs. Its threshold is the cheapest one that stays within 1 point of the full pipeline
+  under cross-validation split by database.
+- **Prompts are frozen** before the final runs. Each log line records the prompt version and the report refuses to mix them.
+- **Cost** is the live list price of the tokens used, even when a run was batched or cached.
+- **The judge** (Claude deciding whether a mismatch is harmless) is reported separately and never changes the accuracy.
+- Questions whose reference SQL does not run are skipped, and listed when that happens.
+
+## Limitations
+
+- Spider and BIRD are public, so the models may have seen them. The custom set is the better guide.
+- Claude drafted the custom set and Claude answers it, so it may favour phrasings Claude finds natural.
+- Spider databases are small enough that retrieval removes little; its effect should show on BIRD.
+- Voting cannot fix a mistake that most candidates share.
+- A refused or cut-off reply counts as a failed candidate. There is no fallback to another model.
+- What failed: *fill in from the error analysis.*
+
+## Hosting
+
+`render.yaml` sets up the `Dockerfile` on Render's free plan: in Render, choose New, then Blueprint, and pick this
+repository. It asks for `ANTHROPIC_API_KEY` and keeps it as a secret. Use a key from a workspace with its own spend limit.
+A free service sleeps after 15 idle minutes and takes up to a minute to wake. Any other Docker host works too.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `SQLFORGE_DAILY_CAP_USD` | 2 | spend after which the app replays saved answers |
+| `SQLFORGE_CACHED_ONLY` | off | `1` never calls the API |
+| `SQLFORGE_MAX_HEAP_MB` | 256 (96 on Render) | memory all running queries may use together |
+| `SQLFORGE_PROXY_HOPS` | 0 (1 in Docker, 3 on Render) | trusted proxies in front of the app; wrong values break the per-IP rate limit |
+
+The daily count lives on disk, so a host that wipes its disk on restart also resets it. The workspace limit is the real one.
+Run `make samples` once and commit `app/saved_answers.json`, or cached mode has nothing to replay.
+
+Limits: one read-only `SELECT` per request, 5 seconds, 256 MB, 1,000 rows, 10 MB uploads, 20 requests per minute and 300
+per day from one address.
+
+## Data licences
+
+Spider and BIRD are CC BY-SA 4.0 and are downloaded, not included. `harbor` and `library` are synthetic (`data/build.py`).

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQLforge: ask a messy database a plain question</title>
+<meta name="description" content="Ask a database a question in plain English. Claude writes several SQL drafts, SQLite runs them read-only, and the rows most drafts agree on are the answer.">
+<meta property="og:title" content="SQLforge: ask a messy database a plain question">
+<meta property="og:image" content="share.jpg">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/familjen-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header><img src="icon.svg" alt="" width="32" height="32">SQLforge</header>
+
+<main id="ask">
+  <div class="intro">
+    <h1>Ask a messy database a plain question.</h1>
+    <p>Claude writes three SQL drafts and SQLite runs them. If they disagree, it writes two more, and the most common result is your answer.</p>
+  </div>
+
+  <form id="form">
+    <div class="tabs">
+      <div id="db" role="radiogroup" aria-label="Database"></div>
+      <input type="file" id="file" accept=".sqlite,.sqlite3,.db,.csv,.tsv" aria-describedby="upload-status">
+      <label for="file" class="tab">Upload your own</label>
+    </div>
+    <label for="question">Your question</label>
+    <textarea id="question" rows="2" minlength="3" maxlength="500" placeholder="How many customers are in New York state?" required></textarea>
+    <div class="controls">
+      <button id="submit" class="strip" disabled><span>Ask</span></button>
+      <label><input type="checkbox" id="compare">Compare with a single prompt</label>
+    </div>
+    <p id="upload-status" role="status">SQLite or CSV files up to 10 MB. Column names and some values go to the Claude API.</p>
+  </form>
+
+  <div class="help">
+    <fieldset id="suggestions" hidden><legend>Or try one of these</legend><div></div></fieldset>
+    <details>
+      <summary id="tables-h">See the tables</summary>
+      <ul id="tables" tabindex="0" role="region" aria-labelledby="tables-h"></ul>
+    </details>
+  </div>
+
+  <figure>
+    <svg id="proof" viewBox="-100 -100 250 235" role="img" aria-label="Five machine parts, one for each SQL draft. The holes of four line up and show 34. The fifth lies to the side and shows 14.">
+      <g><use href="art/parts.svg#blade" x="-100" y="-100" width="200" height="200"/></g>
+      <g transform="rotate(7)"><use href="art/parts.svg#gear" x="-100" y="-100" width="200" height="200"/></g>
+      <g transform="translate(88 82) rotate(-32) scale(.9)"><use href="art/parts.svg#strip" x="-100" y="-100" width="200" height="200"/></g>
+      <g transform="rotate(14)"><use href="art/parts.svg#nut" x="-100" y="-100" width="200" height="200"/></g>
+      <g transform="rotate(21)"><use href="art/parts.svg#washer" x="-100" y="-100" width="200" height="200"/></g>
+      <circle r="21"/><text id="hub" y="8">34</text><text id="off" x="88" y="85.500">14</text>
+    </svg>
+    <figcaption>Worked example: customers in New York state. The green draft searches for a single spelling and finds 14, so two more are written. Four of the five find 34.</figcaption>
+  </figure>
+
+  <section id="answers" aria-labelledby="asked" hidden>
+    <h2 id="asked"></h2>
+    <p id="verdict" role="status"></p>
+    <div id="panels"></div>
+  </section>
+</main>
+
+<footer>
+  <div><h2>A vote isn’t proof</h2><p>Every draft can misread a question the same way, so read the SQL. Accuracy is not measured yet.</p></div>
+  <div><h2>A broken draft gets one repair</h2><p>SQLite’s error goes back to Claude once. If the draft still fails, it loses its vote.</p></div>
+  <div><h2>Your file stays as it is</h2><p>Queries are read-only and stop at 5 seconds or 1,000 rows. Uploads are deleted when the server restarts.</p></div>
+</footer>
+
+<template id="answer">
+  <article>
+    <div class="top">
+      <h3></h3>
+      <dl class="facts"></dl>
+      <p class="note"></p>
+    </div>
+    <div class="result" hidden>
+      <p class="fault" role="alert" hidden></p>
+      <p class="count"></p>
+      <div class="table" tabindex="0" role="region"><table><thead></thead><tbody></tbody></table></div>
+    </div>
+    <div class="votes" hidden></div>
+    <div class="editor" hidden>
+      <label>SQL</label> <span class="hint">Edit it, then press Ctrl or ⌘ + Enter</span>
+      <textarea class="sql" rows="5" spellcheck="false" autocapitalize="off"></textarea>
+      <button type="button" class="run plain" disabled>Run edited SQL</button>
+      <button type="button" class="undo plain" hidden>Undo edits</button>
+    </div>
+  </article>
+</template>
+</body>
+</html>

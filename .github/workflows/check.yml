@@ -1,0 +1,29 @@
+name: check
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx install uv
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t sqlforge .
+      - name: Survive memory-hungry queries within the free host's 512 MB
+        run: |
+          docker run -d --name app --memory 512m --memory-swap 512m -e PORT=10000 -e SQLFORGE_MAX_HEAP_MB=96 -p 10000:10000 sqlforge
+          curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://localhost:10000/api/info > /dev/null
+          run() { curl -s -H 'Content-Type: application/json' -d "$1" http://localhost:10000/api/run; echo; }
+          hungry='{"db":"harbor","sql":"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT hex(randomblob(20000)) h FROM n ORDER BY h LIMIT 100000000"}'
+          for i in 1 2 3 4 5 6; do run "$hungry" & pids="$pids $!"; done; wait $pids
+          # No key here, so this ends in an error, but only after retrieval has loaded the embedding model.
+          curl -s -H 'Content-Type: application/json' -d '{"db":"harbor","question":"How many employees?","mode":"full"}' http://localhost:10000/api/ask; echo
+          run '{"db":"library","sql":"SELECT count(*) FROM book"}' | tee /dev/stderr | grep -q '"error":null'
+          docker stats --no-stream app
+          test "$(docker inspect -f '{{.State.OOMKilled}} {{.RestartCount}}' app)" = "false 0"

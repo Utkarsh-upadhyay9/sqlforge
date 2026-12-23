@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: sqlforge
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false # Render asks for it and stores it as a secret
+      - key: SQLFORGE_PROXY_HOPS
+        value: "3"
+      - key: SQLFORGE_MAX_HEAP_MB # the free plan has 512 MB in all
+        value: "96"

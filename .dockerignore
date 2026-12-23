@@ -1,0 +1,7 @@
+.venv
+cache
+data/spider
+data/bird
+results
+.env
+.git
