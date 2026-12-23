@@ -7,17 +7,53 @@ A small router trained on CPU sends easy questions to one cheap call instead.
 
 ## Results
 
-**Not measured yet.** The harness has not been run against the API, so there are no accuracy, latency or cost numbers
-to report. `python -m eval.report spider-dev` writes the table to `results/spider-dev.md`; copy it here.
+**Answer accuracy is not measured yet.** That needs runs against the Claude API, which have not happened, so there are no
+accuracy, answer time or cost per question figures to report. `python -m eval.report spider-dev` writes that table to
+`results/spider-dev.md`; copy it here.
 
-One stage needs no API calls and has been measured: how often schema retrieval keeps everything the reference SQL reads.
+Everything below runs without the API and has been measured.
+
+### Finding the right tables
+
+How often schema retrieval keeps everything the reference SQL reads. A question whose tables are dropped here is
+unlikely to be answered correctly, but keeping them does not mean the answer is right. This is not answer accuracy.
 
 | Dataset | Questions | All tables kept | All columns kept | Schema size |
 | --- | --- | --- | --- | --- |
 | Spider dev | 1,034 | 99.8% | 98.7% | 87% of full |
+| Spider train | 6,997 | 99.4% | 98.9% | 77% of full |
 | BIRD dev | 609 | 96.6% | 86.7% | 62% of full |
 
-Reproduce with `uv run python -m eval.recall spider-dev bird-dev`. BIRD leaves out its "simple" questions.
+BIRD leaves out its "simple" questions, and three Spider train references that do not run are skipped. Reproduce with
+`uv run python -m eval.recall spider-dev spider-train bird-dev`.
+
+### Limits and speed
+
+Whether the app's limits (read-only, 5 seconds, 1,000 rows) get in the way of legitimate queries, tested on every reference
+query, and how long the parts around Claude take.
+
+| Dataset | Reference queries | Run within limits | Over 1,000 rows | Over 5 s | Query time, median / 95th | Retrieval time, median / 95th |
+| --- | --- | --- | --- | --- | --- | --- |
+| Spider dev | 1,034 | 98.8% | 12 | 0 | 0.1 / 0.3 ms | 0.1 / 0.6 ms |
+| Spider train | 7,000 | 99.4% | 38 | 0 | 0.1 / 0.3 ms | 0.1 / 0.8 ms |
+| BIRD dev | 609 | 97.0% | 16 | 2 | 0.8 / 65.6 ms | 1.2 / 8.1 ms |
+
+The same three Spider train references fail because of errors in the dataset. Measured on an Apple M5 laptop with schemas
+already loaded; the free host is slower. Reproduce with `uv run python -m eval.local spider-dev spider-train bird-dev`.
+
+### Safety and size
+
+| Check | Result |
+| --- | --- |
+| Invalid or forbidden statements refused, database unchanged | 24 of 24 |
+| Queries built to exhaust time or memory, stopped | 9 of 9 |
+| Reply combinations where stopping after three matching drafts changes the winner | 0 of 1,024 |
+| Claude calls saved when the first three drafts agree | 2 of 5 (40%) |
+| Server memory after six memory-hungry queries at once, in the container | 193 MB of 512 MB |
+| First page load, compressed | 53 KB |
+| Automated tests passing | 67 of 67 |
+
+The first three and the last are in `tests/`; the memory check runs on every push in `.github/workflows/check.yml`.
 
 ## How it works
 
