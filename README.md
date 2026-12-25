@@ -7,11 +7,33 @@ A small router trained on CPU sends easy questions to one cheap call instead.
 
 ## Results
 
-**Answer accuracy is not measured yet.** That needs runs against the Claude API, which have not happened, so there are no
-accuracy, answer time or cost per question figures to report. `python -m eval.report spider-dev` writes that table to
-`results/spider-dev.md`; copy it here.
+### Answer accuracy with a free local model
 
-Everything below runs without the API and has been measured.
+The share of questions whose returned rows match the reference answer. The model is **Qwen2.5 7B Instruct**, a small open
+model run through Ollama, not Claude. The prompts, retrieval, sandbox, repair and voting are the same code
+the app runs.
+
+| Setup | Spider dev, 300 questions (95% CI) | BIRD dev, 150 questions (95% CI) | SQL that runs, Spider / BIRD |
+| --- | --- | --- | --- |
+| One prompt | 68.3% (63.0% to 73.7%) | 24.7% (18.0% to 32.0%) | 93.0% / 63.3% |
+| One prompt, only the relevant tables | 69.3% (64.0% to 74.3%) | 22.7% (16.0% to 29.3%) | 95.3% / 67.3% |
+| Full pipeline: repair and vote | **71.3%** (66.0% to 76.3%) | **30.0%** (22.7% to 37.3%) | **99.0% / 95.3%** |
+
+- The full pipeline scored above one prompt on both sets, by 3.0 points on Spider (95% CI -0.3 to +6.7) and 5.3 on BIRD
+  (0.0 to +11.3). Neither sample is big enough to be sure the gain is real.
+- Showing only the relevant tables made no clear difference by itself: +1.0 points on Spider (-2.3 to +4.0) and -2.0 on
+  BIRD (-6.7 to +2.7).
+- Agreement is a useful warning sign. When every draft returned the same rows, the answer was right 80% of the time on
+  Spider (240 questions) and 46% on BIRD (68). When they did not, it was right 38% (60) and 17% (82) of the time.
+
+The questions are fixed random samples, run once at the model's default temperature of 0.8. BIRD leaves out its "simple"
+questions, so its score is not comparable with published BIRD results. The last 37 BIRD questions of the full pipeline ran on
+a free Google Colab GPU with the same model file and Ollama version.
+
+**Claude's accuracy is not measured yet.** The app uses Claude, and these figures do not predict how it will score. Answer
+time and cost per question are not measured either.
+
+The sections below need no model at all.
 
 ### Finding the right tables
 
@@ -98,6 +120,24 @@ make demo        # http://localhost:8000
 
 ## Reproduce the numbers
 
+### Free, with a local model
+
+Needs [Ollama](https://ollama.com) and about 6 GB of free memory. Ollama's default context can cut long prompts short, hence
+the setting.
+
+```bash
+OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_NUM_PARALLEL=1 LLAMA_ARG_CACHE_RAM=0 ollama serve   # leave running, use another terminal
+
+make data
+ollama pull qwen2.5:7b-instruct
+uv run python -m eval.run spider-dev --systems local-single local+retrieval local-full --limit 300 --cap 1
+uv run python -m eval.run bird-dev --systems local-single local+retrieval local-full --limit 150 --cap 1
+uv run python -m eval.report spider-dev
+uv run python -m eval.report bird-dev
+```
+
+### With Claude
+
 Set a spend limit in the Claude Console first. `--cap` is a second limit, in USD per calendar month, that the harness
 enforces itself. Every reply is cached in `cache/`, so repeating a command costs nothing. Add `--estimate` to any
 `eval.run` command to see its price without running it. `--batch` halves the price but reports no latency, and
@@ -160,7 +200,8 @@ Check them **before** looking at any system's output on this set.
 
 - Spider and BIRD are public, so the models may have seen them. The custom set is the better guide.
 - Claude drafted the custom set and Claude answers it, so it may favour phrasings Claude finds natural.
-- Spider databases are small enough that retrieval removes little; its effect should show on BIRD.
+- Spider databases are small enough that retrieval removes little; it removes more on BIRD, but did not
+  raise the local model's score there.
 - Voting cannot fix a mistake that most candidates share.
 - A refused or cut-off reply counts as a failed candidate. There is no fallback to another model.
 - What failed: *fill in from the error analysis.*
@@ -186,4 +227,5 @@ per day from one address.
 
 ## Data licences
 
-Spider and BIRD are CC BY-SA 4.0 and are downloaded, not included. `harbor` and `library` are synthetic (`data/build.py`).
+Spider and BIRD are CC BY-SA 4.0 and are downloaded, not included. The run logs in `results/` quote some of their
+questions and reference SQL under the same licence. `harbor` and `library` are synthetic (`data/build.py`).

@@ -11,8 +11,9 @@ from pathlib import Path
 
 SMALL = "claude-haiku-5-5"
 STRONG = "claude-opus-5-6"
+LOCAL = "qwen2.5:7b-instruct"  # free stand-in for the evaluation, served by Ollama
 # USD per million (input, output) tokens, from platform.claude.com/docs/en/about-claude/pricing on 2026-12-22.
-PRICES = {SMALL: (0.10, 0.50), STRONG: (4.00, 20.00)}
+PRICES = {SMALL: (0.10, 0.50), STRONG: (4.00, 20.00), LOCAL: (0, 0)}
 # Haiku 5.5 charges 5x once a prompt passes this many tokens.
 LONG_PROMPT_TOKENS, LONG_PROMPT_FACTOR = 100_000, 5
 BATCH_DISCOUNT = 0.5

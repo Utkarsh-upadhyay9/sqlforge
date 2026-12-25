@@ -11,7 +11,7 @@ from collections import Counter
 import numpy as np
 
 from eval.data import load
-from eval.run import ABLATIONS, RESULTS, SYSTEMS
+from eval.run import ABLATIONS, LOCALS, RESULTS, SYSTEMS
 from router.model import Router
 from router.train import curve, paired
 
@@ -43,7 +43,7 @@ def table(systems: list[str], logs: dict[str, list[dict]]) -> list[str]:
         correct = np.array(list(by_question(r).values()))
         low, high = bootstrap(correct)
         seconds = [x["seconds"] for x in r]
-        latency = "batch run" if None in seconds else f"{np.median(seconds):.1f} s"
+        latency = "not timed" if None in seconds else f"{np.median(seconds):.1f} s"
         lines.append(
             f"| {s} | {len(correct)} x {len(r) // len(correct)} | {correct.mean():.1%} ({low:.1%} to {high:.1%}) |"
             f" {np.mean([x['valid'] for x in r]):.1%} | {latency} | ${np.mean([x['cost'] for x in r]) * 1000:.2f} |")
@@ -87,10 +87,10 @@ def main(dataset: str) -> None:
     if len(versions := {r["prompt_version"] for rs in logs.values() for r in rs}) > 1:
         raise SystemExit(f"runs mix prompt versions {versions}; rerun the older ones (unchanged calls are cached)")
 
-    lines = [f"# {dataset}", "", *table(list(SYSTEMS), logs)]
+    lines = [f"# {dataset}", "", *table([*SYSTEMS, *LOCALS], logs)]
 
     lines += ["", "## Differences on the same questions", ""]
-    for new, old in [("full", b) for b in BASELINES] + [("routed", "full")]:
+    for new, old in [("full", b) for b in BASELINES] + [("routed", "full"), ("local+retrieval", "local-single"), ("local-full", "local-single")]:
         if new in logs and old in logs:
             a, b = by_question(logs[new]), by_question(logs[old])
             diff = np.array([a[k] - b[k] for k in sorted(a.keys() & b.keys())])

@@ -1,6 +1,7 @@
 """Run systems over a dataset and log one JSON line per question to results/runs/<dataset>/<system>.jsonl.
 
 python -m eval.run spider-dev --systems single-small full --limit 300 --batch --cap 20 --estimate
+python -m eval.run spider-dev --systems local-single local+retrieval local-full --limit 300 --cap 1   # free, needs Ollama
 """
 
 import argparse
@@ -13,7 +14,7 @@ from pathlib import Path
 from eval.data import DATASETS, Item, load
 from pipeline import sandbox
 from pipeline.core import CHEAP, FULL, PROMPT, REPAIR, Answer, Config, answer, normalize, result_key, solve_all
-from pipeline.llm import LLM, STRONG
+from pipeline.llm import LLM, LOCAL, STRONG
 from router.model import Router
 
 RESULTS = Path(__file__).parent.parent / "results"
@@ -27,6 +28,13 @@ SYSTEMS = {
     "full": FULL,
     "routed": None,  # CHEAP or FULL for each question
 }
+# The same pipeline with an open model on this machine. These say nothing about Claude's accuracy.
+LOCALS = {
+    "local-single": Config(LOCAL),
+    "local+retrieval": Config(LOCAL, retrieval=True),
+    "local-full": Config(LOCAL, candidates=5, retrieval=True, repair=True),
+}
+OLLAMA_URL = "http://localhost:11434"
 ABLATIONS = {
     "full-1-candidate": Config(STRONG, 1, retrieval=True, repair=True),
     "full-3-candidates": Config(STRONG, 3, retrieval=True, repair=True),
@@ -62,7 +70,7 @@ def score(item: Item, gold: sandbox.Result, a: Answer) -> bool:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dataset", choices=DATASETS)
-    parser.add_argument("--systems", nargs="+", choices=[*SYSTEMS, *ABLATIONS], default=list(SYSTEMS))
+    parser.add_argument("--systems", nargs="+", choices=[*SYSTEMS, *LOCALS, *ABLATIONS], default=list(SYSTEMS))
     parser.add_argument("--limit", type=int, help="fixed random subset of this size")
     parser.add_argument("--runs", type=int, default=1, help="independent repeats")
     parser.add_argument("--batch", action="store_true", help="half price, no latency numbers, can take hours")
@@ -70,12 +78,17 @@ def main() -> None:
     parser.add_argument("--estimate", action="store_true", help="print the expected cost and stop")
     args = parser.parse_args()
 
+    local = set(args.systems) <= LOCALS.keys()
+    if not local and LOCALS.keys() & set(args.systems) or local and args.batch:
+        parser.error("local systems run on their own and without --batch")
+
     router = Router.load()
     if "routed" in args.systems and router is None:
         parser.error("the routed system needs a trained router; run `python -m router.train` first")
 
     items, golds, skipped = [], [], []
-    for item in load(args.dataset, args.limit):
+    # Grouped by database, so a local model can reuse the schema it has just read.
+    for item in sorted(load(args.dataset, args.limit), key=lambda i: i.db_id):
         gold = sandbox.run(item.db, item.gold, timeout_s=GOLD_TIMEOUT_S, max_rows=100_000)
         if gold.error or gold.truncated:
             skipped.append(item.id)
@@ -85,10 +98,15 @@ def main() -> None:
     if skipped:
         print(f"skipped {len(skipped)} questions whose reference SQL does not run: {', '.join(skipped)}")
 
-    llm = LLM("eval", args.cap, batch=args.batch)
+    client = None
+    if local:
+        import anthropic
+
+        client = anthropic.Anthropic(base_url=OLLAMA_URL, api_key="ollama", timeout=900)  # Ollama speaks the same API
+    llm = LLM("eval", args.cap, batch=args.batch, client=client, workers=4 if local else 16)
 
     def config_for(system: str, item: Item) -> Config:
-        return (SYSTEMS | ABLATIONS)[system] or (FULL if router.needs_full(item.question, item.db) else CHEAP)
+        return (SYSTEMS | LOCALS | ABLATIONS)[system] or (FULL if router.needs_full(item.question, item.db) else CHEAP)
 
     if args.estimate:
         calls = []
@@ -111,7 +129,7 @@ def main() -> None:
                     "id": item.id, "run": run, "db_id": item.db_id, "question": item.question, "gold": item.gold,
                     "pred": a.sql, "correct": score(item, gold, a), "valid": a.result.error is None, "error": a.result.error,
                     "agreement": a.agreement, "repaired": any(c.repaired_from for c in a.candidates),
-                    "cost": a.cost, "seconds": a.seconds, "prompt_version": PROMPT_VERSION,
+                    "cost": a.cost, "seconds": None if local else a.seconds, "prompt_version": PROMPT_VERSION,
                 })
         (out / f"{system}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
         print(f"{system}: {sum(r['correct'] for r in records) / len(records):.1%} of {len(records)}")
